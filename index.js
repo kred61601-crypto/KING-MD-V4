@@ -330,9 +330,12 @@ async function startXeonBotInc(requestNumber) {
         return null;
     }
 }
-const PAIR_BRIDGE_KEY = process.env.PAIR_BRIDGE_KEY || 'KINGMD-PAIR-BRIDGE-2026-25d149ee52d161be9b76029bda1267b7';
+let privateBridgeConfig = {};
+try { privateBridgeConfig = require('./bridge.config'); } catch {}
+const PAIR_BRIDGE_KEY = process.env.PAIR_BRIDGE_KEY || privateBridgeConfig.PAIR_BRIDGE_KEY || '';
+if (!PAIR_BRIDGE_KEY) console.error('[KING MD] PAIR_BRIDGE_KEY is missing. Set the same private key on the website and engine deployments; protected API requests will be rejected.');
 const pairingApi = http.createServer(async (req, res) => {
-    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || '*'
+    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v5.vercel.app'
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin)
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS, HEAD')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-pair-bridge-key')
