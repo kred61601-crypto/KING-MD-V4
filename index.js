@@ -332,7 +332,7 @@ async function startXeonBotInc(requestNumber) {
 }
 let privateBridgeConfig = {};
 try { privateBridgeConfig = require('./bridge.config'); } catch {}
-const PAIR_BRIDGE_KEY = process.env.PAIR_BRIDGE_KEY || privateBridgeConfig.PAIR_BRIDGE_KEY || '';
+const PAIR_BRIDGE_KEY = String(privateBridgeConfig.PAIR_BRIDGE_KEY || '').trim();
 if (!PAIR_BRIDGE_KEY) console.error('[KING MD] PAIR_BRIDGE_KEY is missing. Set the same private key on the website and engine deployments; protected API requests will be rejected.');
 const pairingApi = http.createServer(async (req, res) => {
     const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v5.vercel.app'
