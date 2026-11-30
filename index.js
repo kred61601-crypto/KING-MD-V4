@@ -98,17 +98,18 @@ function saveManagePassword(botNumber, password) {
   if (!n || !/^[A-HJKMNP-Z2-9]{8}$/.test(cleanedPassword)) return;
   if (!managePasswords[n]) { managePasswords[n] = cleanedPassword; writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords); }
 }
-async function syncManagePasswordToPanel(botNumber, candidatePassword) {
-  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || '').replace(/\/+$/, '');
-  if (!panelUrl) return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase();
+async function syncManagePasswordToPanel(botNumber, candidatePassword, forceReset) {
+  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmd-v5.vercel.app').replace(/\/+$/, '');
+  if (!panelUrl) { if (forceReset) throw new Error('KING MD panel URL is not configured on the engine.'); return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase(); }
   try {
     const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
-      key: PAIR_BRIDGE_KEY, number: String(botNumber).replace(/\D/g, ''), password: candidatePassword
+      key: PAIR_BRIDGE_KEY, number: String(botNumber).replace(/\D/g, ''), password: candidatePassword, reset: !!forceReset
     }, { timeout: 15000, headers: { 'Content-Type': 'application/json' } });
     if (!response.data?.success || !response.data?.password) throw new Error(response.data?.error || 'Panel did not return the saved password');
     return String(response.data.password).replace(/\s/g, '').trim().toUpperCase();
   } catch (error) {
     console.log('[manage-password] Website sync failed:', error.message || error);
+    if (forceReset) throw error;
     return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase();
   }
 }
@@ -332,7 +333,7 @@ async function startXeonBotInc(requestNumber) {
 }
 let privateBridgeConfig = {};
 try { privateBridgeConfig = require('./bridge.config'); } catch {}
-const PAIR_BRIDGE_KEY = String(privateBridgeConfig.PAIR_BRIDGE_KEY || '').trim();
+const PAIR_BRIDGE_KEY = String(privateBridgeConfig.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '').trim();
 if (!PAIR_BRIDGE_KEY) console.error('[KING MD] PAIR_BRIDGE_KEY is missing. Set the same private key on the website and engine deployments; protected API requests will be rejected.');
 const pairingApi = http.createServer(async (req, res) => {
     const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v5.vercel.app'
@@ -357,7 +358,7 @@ const pairingApi = http.createServer(async (req, res) => {
     const isCount = pathname === '/api/count' && req.method === 'GET';
     const isChannelReact = pathname === '/api/channel-react' && req.method === 'POST';
     const isChannelFollow = pathname === '/api/channel-follow' && req.method === 'POST';
-    const isManage = (pathname === '/api/manage-login' || pathname.startsWith('/api/managebot/') || pathname === '/api/forgot-password');
+    const isManage = (pathname === '/api/manage-login' || pathname.startsWith('/api/managebot/') || pathname === '/api/forgot-password' || pathname === '/api/password-reset');
     const isSessionDelete = pathname.startsWith('/api/session/') && req.method === 'DELETE';
     const isEngineRoute = isPairPost || isPairGet || isQrGet || isQrStatus || isStatus || isCount || isChannelReact || isChannelFollow || isManage || isSessionDelete;
     if (!isEngineRoute) return send(404, { success: false, error: 'Not found: ' + pathname });
@@ -515,6 +516,25 @@ const pairingApi = http.createServer(async (req, res) => {
             results,
             message: reactionsSent ? 'Channel reactions sent.' : (results[0]?.error || 'No connected bot could react.')
         });
+    }
+    if (pathname === '/api/password-reset' && req.method === 'POST') {
+        const body = await readBody();
+        const number = String(body.number || body.phoneNumber || '').replace(/\D/g, '');
+        if (!/^254\d{9}$/.test(number)) return send(400, { success: false, error: 'Enter your bot number starting with 254, without +.' });
+        const entry = sessions.get(number);
+        if (!entry || !entry.sock || entry.state !== 'online') return send(409, { success: false, error: 'This bot must be online to send a new password. Reconnect it in WhatsApp and try again.' });
+        try {
+            const freshPassword = generateGoodPassword();
+            const canonical = await syncManagePasswordToPanel(number, freshPassword, true);
+            managePasswords[number] = canonical;
+            writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords);
+            const message = '🔐 KING MD V4 — NEW MANAGE BOT PASSWORD\n\nBot number: ' + number + '\nNew password: ' + canonical + '\n\nYour previous password is no longer valid. Use this new password to sign in to Bot Settings.';
+            await entry.sock.sendMessage(number + '@s.whatsapp.net', { text: message });
+            return send(200, { success: true, message: 'A new password has been sent to your WhatsApp number.' });
+        } catch (error) {
+            console.error('[password-reset] Failed:', error?.message || error);
+            return send(502, { success: false, error: 'Could not reset or send the password. Please try again.' });
+        }
     }
     if (isManage) return send(200, { success: true, message: 'Manage login is handled on website.' });
     if (isPairPost || isPairGet) {
