@@ -99,7 +99,7 @@ function saveManagePassword(botNumber, password) {
   if (!managePasswords[n]) { managePasswords[n] = cleanedPassword; writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords); }
 }
 async function syncManagePasswordToPanel(botNumber, candidatePassword, forceReset) {
-  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmd-v5.vercel.app').replace(/\/+$/, '');
+  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmd-v4-5lub.vercel.app').replace(/\/+$/, '');
   if (!panelUrl) { if (forceReset) throw new Error('KING MD panel URL is not configured on the engine.'); return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase(); }
   try {
     const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
@@ -568,7 +568,7 @@ const pairingApi = http.createServer(async (req, res) => {
             let rawCode = '';
             let lastErr = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
-                try { rawCode = await sock.requestPairingCode(number); if (rawCode) break; }
+                try { rawCode = await sock.requestPairingCode(number, 'KINGMDV4'); if (rawCode) break; }
                 catch (e) { lastErr = e; console.log(`[pair] Attempt ${attempt} failed for ${number}:`, e?.message); await delay(2000); }
             }
             if (!rawCode) {
@@ -577,7 +577,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
             if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
-            const code = clean.slice(0,4) + '-' + clean.slice(4);
+            const code = clean === 'KINGMDV4' ? 'KING-MD-V4' : clean.slice(0,4) + '-' + clean.slice(4);
             recent.push(now); pairAttempts.set(ip, recent);
             return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
         } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
