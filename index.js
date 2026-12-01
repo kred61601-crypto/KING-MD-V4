@@ -581,7 +581,20 @@ const pairingApi = http.createServer(async (req, res) => {
             if (sock.authState?.creds?.registered) {
                 return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'Already connected' });
             }
-            await delay(2500);
+            // Baileys emits a QR update when the WhatsApp socket is ready for
+            // phone-number linking. Do not request the pairing code on a blind timer.
+            const readyEntry = sessions.get(number);
+            const readyStartedAt = Date.now();
+            while (readyEntry && !readyEntry.qr && readyEntry.state !== 'online' && Date.now() - readyStartedAt < 20000) {
+                await delay(250);
+            }
+            if (readyEntry && readyEntry.state === 'online') {
+                return send(409, { success: false, code: 'ALREADY_CONNECTED', state: 'online', error: 'Already connected' });
+            }
+            if (!readyEntry || !readyEntry.qr) {
+                return send(503, { success: false, error: 'WhatsApp connection is not ready yet. Wait a few seconds and try again.' });
+            }
+            await delay(500);
             let rawCode = '';
             let lastErr = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
@@ -594,7 +607,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
             if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
-            const code = clean === 'KINGMDV4' ? 'KING-MD-V4' : clean.slice(0,4) + '-' + clean.slice(4);
+            const code = clean === 'KINGMDV4' ? 'KING-MDV4' : clean.slice(0,4) + '-' + clean.slice(4);
             recent.push(now); pairAttempts.set(ip, recent);
             return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
         } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
