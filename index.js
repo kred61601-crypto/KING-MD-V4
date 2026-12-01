@@ -99,7 +99,7 @@ function saveManagePassword(botNumber, password) {
   if (!managePasswords[n]) { managePasswords[n] = cleanedPassword; writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords); }
 }
 async function syncManagePasswordToPanel(botNumber, candidatePassword, forceReset) {
-  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmd-v4-5lub.vercel.app').replace(/\/+$/, '');
+  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmd-v4.vercel.app').replace(/\/+$/, '');
   if (!panelUrl) { if (forceReset) throw new Error('KING MD panel URL is not configured on the engine.'); return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase(); }
   try {
     const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
@@ -336,7 +336,7 @@ try { privateBridgeConfig = require('./bridge.config'); } catch {}
 const PAIR_BRIDGE_KEY = String(privateBridgeConfig.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '').trim();
 if (!PAIR_BRIDGE_KEY) console.error('[KING MD] PAIR_BRIDGE_KEY is missing. Set the same private key on the website and engine deployments; protected API requests will be rejected.');
 const pairingApi = http.createServer(async (req, res) => {
-    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v5.vercel.app'
+    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v4.vercel.app'
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin)
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS, HEAD')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-pair-bridge-key')
