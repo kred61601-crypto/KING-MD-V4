@@ -55,6 +55,57 @@ let activeSocket = null
 let activeBotNumber = ""
 let activeBotState = "offline"
 const pairAttempts = new Map()
+// Pairing requests are bound to their phone number and expire server-side.
+const pendingPairings = new Map();
+const expiredPairingNumbers = new Set();
+const PAIR_CODE_TTL_MS = 35_000;
+
+function clearPendingPairing(number) {
+    const pending = pendingPairings.get(String(number));
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingPairings.delete(String(number));
+}
+
+async function sendPairingNotice(number, code) {
+    // WhatsApp cannot message an unlinked number from its own new session.
+    // An explicitly configured, already-linked notifier account can deliver it.
+    const notifierNumber = String(process.env.PAIR_NOTIFY_NUMBER || '').replace(/\D/g, '');
+    if (!/^\d{8,15}$/.test(notifierNumber)) return false;
+    const notifier = sessions.get(notifierNumber);
+    if (!notifier?.sock || notifier.state !== 'online' || !notifier.sock.user?.id) return false;
+    try {
+        await notifier.sock.sendMessage(number + '@s.whatsapp.net', {
+            text: `👑 KING MD V4 pairing request\n\nYour WhatsApp pairing code is: *${code}*\n\nOpen WhatsApp → Linked Devices → Link with phone number, then enter this code.\nThis code expires in 35 seconds and can only be used once.`
+        });
+        return true;
+    } catch (error) {
+        console.error('[pair-notice] Could not send WhatsApp notification:', error?.message || error);
+        return false;
+    }
+}
+
+function schedulePairingExpiry(number, socket) {
+    clearPendingPairing(number);
+    const expiresAt = Date.now() + PAIR_CODE_TTL_MS;
+    const timer = setTimeout(async () => {
+        const pending = pendingPairings.get(number);
+        if (!pending || pending.socket !== socket) return;
+        const live = sessions.get(number);
+        if (live?.sock === socket && live.state === 'online' && socket.user?.id) {
+            clearPendingPairing(number);
+            return;
+        }
+        console.log(`[pair] Pairing code expired for ${number}; removing unlinked session.`);
+        expiredPairingNumbers.add(number);
+        socket.__pairingExpired = true;
+        try { await socket.end?.(new Error('Pairing code expired')); } catch {}
+        try { rmSync(path.join(__dirname, 'sessions', number), { recursive: true, force: true }); } catch {}
+        if (sessions.get(number)?.sock === socket) sessions.delete(number);
+        if (pendingPairings.get(number)?.socket === socket) clearPendingPairing(number);
+    }, PAIR_CODE_TTL_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    pendingPairings.set(number, { socket, expiresAt, timer });
+}
 global.botname = "KING MD V4"
 global.themeemoji = "•"
 
@@ -241,6 +292,8 @@ async function startXeonBotInc(requestNumber) {
             activeBotState = 'online'
             try { activeBotNumber = String(XeonBotInc.user.id.split(':')[0] || '').replace(/\D/g, ''); } catch {}
             if (activeBotNumber) {
+                clearPendingPairing(activeBotNumber);
+                expiredPairingNumbers.delete(activeBotNumber);
                 const realKey = activeBotNumber;
                 reconnectAttempts.delete(realKey);
                 const pendingReconnect = reconnectTimers.get(realKey);
@@ -278,6 +331,13 @@ async function startXeonBotInc(requestNumber) {
             console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`)); console.log(chalk.blue(`Bot Version: ${settings.version}`))
         }
         if (connection === 'close') {
+            if (XeonBotInc.__pairingReplaced || XeonBotInc.__pairingExpired) {
+                const current = sessions.get(sessionKey);
+                if (current?.sock === XeonBotInc) sessions.delete(sessionKey);
+                const numberForCleanup = wanted || String(XeonBotInc.user?.id || '').split(':')[0].replace(/\D/g, '');
+                if (numberForCleanup && sessions.get(numberForCleanup)?.sock === XeonBotInc) sessions.delete(numberForCleanup);
+                return;
+            }
             const statusCode = lastDisconnect?.error?.output?.statusCode; const errMsg = String(lastDisconnect?.error?.message || lastDisconnect?.error || '')
             const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401
             const numberForReconnect = wanted || String(XeonBotInc.user?.id || '').split(':')[0].replace(/\D/g, '')
@@ -552,13 +612,23 @@ const pairingApi = http.createServer(async (req, res) => {
         if (isNumberAlreadyRegistered(number)) {
             return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'Already connected' });
         }
+        // A new request replaces the previous unlinked attempt for this number.
+        expiredPairingNumbers.delete(number);
+        const previousPending = pendingPairings.get(number);
+        if (previousPending) {
+            clearPendingPairing(number);
+            if (previousPending.socket) previousPending.socket.__pairingReplaced = true;
+            try { await previousPending.socket?.end?.(new Error('Pairing code replaced by a new request')); } catch {}
+            try { rmSync(path.join(__dirname, 'sessions', number), { recursive: true, force: true }); } catch {}
+            if (sessions.get(number)?.sock === previousPending.socket) sessions.delete(number);
+        }
         let entry = sessions.get(number);
         let sock = entry?.sock;
         if (!sock) {
             try { sock = await startXeonBotInc(number); entry = sessions.get(number); } catch (e) { return send(503, { success: false, error: 'Pairing engine is starting. Please try again shortly.' }); }
         }
         if (!sock) return send(503, { success: false, error: 'Pairing engine is starting. Please try again shortly.' });
-        if (sock.__pairCodePending) return send(429, { success: false, error: 'A pairing code is already being generated for this number. Please wait.' });
+        if (sock.__pairCodePending) return send(429, { success: false, error: 'A pairing code is already being generated for this number. Please wait a moment.' });
         try {
             sock.__pairCodePending = true;
             if (sock.authState?.creds?.registered) {
@@ -568,18 +638,21 @@ const pairingApi = http.createServer(async (req, res) => {
             let rawCode = '';
             let lastErr = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
-                try { rawCode = await sock.requestPairingCode(number, 'KINGMDV4'); if (rawCode) break; }
+                // Let WhatsApp generate a fresh, real one-time code for this request.
+                try { rawCode = await sock.requestPairingCode(number); if (rawCode) break; }
                 catch (e) { lastErr = e; console.log(`[pair] Attempt ${attempt} failed for ${number}:`, e?.message); await delay(2000); }
             }
             if (!rawCode) {
                 console.error('[pair-api] All attempts failed for', number, lastErr?.message);
                 return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 5 seconds.' });
             }
-            const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
-            const code = clean === 'KINGMDV4' ? 'KING-MD-V4' : clean.slice(0,4) + '-' + clean.slice(4);
+            const code = String(rawCode || '').trim().toUpperCase();
+            const clean = code.replace(/[^A-Z0-9]/gi, '');
+            if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid 8-character pairing code. Tap Request Code again.' });
+            schedulePairingExpiry(number, sock);
+            const notificationSent = await sendPairingNotice(number, code);
             recent.push(now); pairAttempts.set(ip, recent);
-            return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
+            return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing', expiresIn: 35, expiresAt: Date.now() + PAIR_CODE_TTL_MS, oneUse: true, notificationSent });
         } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
     }
 })
