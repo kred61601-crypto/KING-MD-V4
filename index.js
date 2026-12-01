@@ -99,7 +99,7 @@ function saveManagePassword(botNumber, password) {
   if (!managePasswords[n]) { managePasswords[n] = cleanedPassword; writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords); }
 }
 async function syncManagePasswordToPanel(botNumber, candidatePassword, forceReset) {
-  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://king-md-v4.vercel.app').replace(/\/+$/, '');
+  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmdv4.vercel.app').replace(/\/+$/, '');
   if (!panelUrl) { if (forceReset) throw new Error('KING MD panel URL is not configured on the engine.'); return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase(); }
   try {
     const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
@@ -150,8 +150,14 @@ for (const n of Object.keys(managePasswords)) {
 if (Object.keys(welcomeSent).length) writeJsonMap(WELCOME_SENT_FILE, welcomeSent);
 function getAllEngineNumbers(){
   let folders = [];
-  try { folders = fs.readdirSync(path.join(__dirname, 'sessions')).filter(f => /^\d{8,15}$/.test(f)); } catch {}
-  return [...new Set([...folders, ...sessions.keys()].filter(n => /^\d{8,15}$/.test(String(n))))];
+  try {
+    folders = fs.readdirSync(path.join(__dirname, 'sessions'))
+      .filter(f => /^\d{8,15}$/.test(f) && isNumberAlreadyRegistered(f));
+  } catch {}
+  // In-memory entries include active pairing requests that have not yet written
+  // registered credentials; count those as reserved slots, but ignore stale folders.
+  const pendingOrLive = [...sessions.keys()].filter(n => /^\d{8,15}$/.test(String(n)));
+  return [...new Set([...folders, ...pendingOrLive])];
 }
 function scheduleSessionReconnect(number) {
   const n = String(number || '').replace(/\D/g, '');
@@ -336,7 +342,7 @@ try { privateBridgeConfig = require('./bridge.config'); } catch {}
 const PAIR_BRIDGE_KEY = String(privateBridgeConfig.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '').trim();
 if (!PAIR_BRIDGE_KEY) console.error('[KING MD] PAIR_BRIDGE_KEY is missing. Set the same private key on the website and engine deployments; protected API requests will be rejected.');
 const pairingApi = http.createServer(async (req, res) => {
-    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://king-md-v4.vercel.app'
+    const allowedOrigin = process.env.PAIR_SITE_ORIGIN || privateBridgeConfig.PAIR_SITE_ORIGIN || 'https://kingmd-v5.vercel.app'
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin)
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS, HEAD')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-pair-bridge-key')
@@ -581,20 +587,7 @@ const pairingApi = http.createServer(async (req, res) => {
             if (sock.authState?.creds?.registered) {
                 return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'Already connected' });
             }
-            // Baileys emits a QR update when the WhatsApp socket is ready for
-            // phone-number linking. Do not request the pairing code on a blind timer.
-            const readyEntry = sessions.get(number);
-            const readyStartedAt = Date.now();
-            while (readyEntry && !readyEntry.qr && readyEntry.state !== 'online' && Date.now() - readyStartedAt < 20000) {
-                await delay(250);
-            }
-            if (readyEntry && readyEntry.state === 'online') {
-                return send(409, { success: false, code: 'ALREADY_CONNECTED', state: 'online', error: 'Already connected' });
-            }
-            if (!readyEntry || !readyEntry.qr) {
-                return send(503, { success: false, error: 'WhatsApp connection is not ready yet. Wait a few seconds and try again.' });
-            }
-            await delay(500);
+            await delay(2500);
             let rawCode = '';
             let lastErr = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
@@ -607,7 +600,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
             if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
-            const code = clean === 'KINGMDV4' ? 'KING-MDV4' : clean.slice(0,4) + '-' + clean.slice(4);
+            const code = clean.slice(0, 4) + '-' + clean.slice(4);
             recent.push(now); pairAttempts.set(ip, recent);
             return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
         } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
