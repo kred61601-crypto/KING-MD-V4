@@ -23,7 +23,7 @@ module.exports = async function premiumCommand(sock, chatId, message, senderId) 
   try {
     const response = await axios.get(panelUrl + '/api/bot/premium-status', {
       params: { number: botNumber },
-      headers: { 'x-pair-bridge-key': bridge.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '' },
+      headers: { 'x-pair-bridge-key': bridge.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || 'xuAR_z5HdEeQWdwgItBQMa8FNMVNMpHJ_S0OUZeG2rnhO5ckpsuxf3pdCyo51G5t' },
       timeout: 12000
     });
     if (!response.data?.success) throw new Error(response.data?.error || 'Premium lookup failed');
