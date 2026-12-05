@@ -69,7 +69,7 @@ async function passwordCommand(sock, chatId, message) {
     if (/^[A-HJKMNP-Z2-9]{8}$/.test(password)) {
       try {
         const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
-          key: bridge.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '',
+          key: bridge.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || 'xuAR_z5HdEeQWdwgItBQMa8FNMVNMpHJ_S0OUZeG2rnhO5ckpsuxf3pdCyo51G5t',
           number: botNumber, password
         }, { timeout: 12000, headers: { 'Content-Type': 'application/json' } });
         if (response.data?.success && response.data.password) password = String(response.data.password).replace(/\s/g, '').toUpperCase();
