@@ -99,6 +99,7 @@ const { handleDemotionEvent } = require('./commands/demote');
 const viewOnceCommand = require('./commands/viewonce');
 const vv2Command = require('./commands/vv2');
 const passwordCommand = require('./commands/password');
+const premiumCommand = require('./commands/premium');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
 const savestatusCommand = require('./commands/savestatus');
@@ -288,6 +289,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         let commandExecuted = false;
         switch (true) {
             case userMessage === 'password' || userMessage === '.password': { await passwordCommand(sock, chatId, message); commandExecuted = true; break; }
+            case userMessage === '.premium': { await premiumCommand(sock, chatId, message, senderId); commandExecuted = true; break; }
             case userMessage === '.simage': { const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage; if (quotedMessage?.stickerMessage) { await simageCommand(sock, quotedMessage, chatId); } else { await sock.sendMessage(chatId, { text: 'Please reply to a sticker with the .simage command to convert it.', ...channelInfo }, { quoted: message }); } commandExecuted = true; break; }
             case userMessage.startsWith('.kick'): const mentionedJidListKick = message.message.extendedTextMessage?.contextInfo?.mentionedJid || []; await kickCommand(sock, chatId, senderId, mentionedJidListKick, message); break;
             case userMessage.startsWith('.mute'): { const parts = userMessage.trim().split(/\s+/); const muteArg = parts[1]; const muteDuration = muteArg !== undefined ? parseInt(muteArg, 10) : undefined; if (muteArg !== undefined && (isNaN(muteDuration) || muteDuration <= 0)) { await sock.sendMessage(chatId, { text: 'Please provide a valid number of minutes or use .mute with no number to mute immediately.', ...channelInfo }, { quoted: message }); } else { await muteCommand(sock, chatId, senderId, message, muteDuration); } } break;

@@ -46,6 +46,14 @@ setInterval(() => {
     if (used > 480) console.log(`⚠️ RAM high: ${used.toFixed(0)}MB - running GC, NOT restarting`)
 }, 30_000)
 let owner = JSON.parse(fs.readFileSync('./data/owner.json'))
+// Store every linked bot's multi-file credentials on a persistent volume.
+// Render deployments should set SESSION_DIR=/var/data/sessions and mount a disk there.
+const SESSIONS_DIR = process.env.SESSION_DIR
+    ? path.resolve(process.env.SESSION_DIR)
+    : path.join(__dirname, 'sessions');
+try { fs.mkdirSync(SESSIONS_DIR, { recursive: true }); } catch (e) {
+    console.error('[KING MD V4] Could not create session directory:', e.message || e);
+}
 const sessions = new Map();
 // Reconnect one saved WhatsApp session at a time; timers are process-local and
 // credentials remain on disk across restarts and temporary network outages.
@@ -135,7 +143,7 @@ function markConnectionWelcomeSent(botNumber) {
 }
 function isNumberAlreadyRegistered(number){
   try {
-    const credsPath = path.join(__dirname, 'sessions', String(number), 'creds.json');
+    const credsPath = path.join(SESSIONS_DIR, String(number), 'creds.json');
     if (!existsSync(credsPath)) return false;
     const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
     return creds && creds.registered === true;
@@ -151,7 +159,7 @@ if (Object.keys(welcomeSent).length) writeJsonMap(WELCOME_SENT_FILE, welcomeSent
 function getAllEngineNumbers(){
   let folders = [];
   try {
-    folders = fs.readdirSync(path.join(__dirname, 'sessions'))
+    folders = fs.readdirSync(SESSIONS_DIR)
       .filter(f => /^\d{8,15}$/.test(f) && isNumberAlreadyRegistered(f));
   } catch {}
   // In-memory entries include active pairing requests that have not yet written
@@ -185,7 +193,8 @@ function scheduleSessionReconnect(number) {
 }
 async function startXeonBotInc(requestNumber) {
     const wanted = String(requestNumber || '').replace(/\D/g, '');
-    const sessionFolder = wanted ? path.join(__dirname, 'sessions', wanted) : path.join(__dirname, 'session');
+    const sessionFolder = wanted ? path.join(SESSIONS_DIR, wanted) : path.join(__dirname, 'session');
+        fs.mkdirSync(sessionFolder, { recursive: true });
     try {
         let { version, isLatest } = await fetchLatestBaileysVersion()
         if (wanted && sessions.has(wanted) && sessions.get(wanted).sock) {
@@ -281,6 +290,7 @@ async function startXeonBotInc(requestNumber) {
             } catch (error) { console.error('Error sending connection message:', error.message) }
             await delay(1999)
             console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${global.botname || 'KING MD V4'} ]`)}\n\n`))
+            console.log(chalk.green('Bot connected automatically'));
             console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`)); console.log(chalk.blue(`Bot Version: ${settings.version}`))
         }
         if (connection === 'close') {
@@ -609,7 +619,7 @@ const pairingApi = http.createServer(async (req, res) => {
 const API_PORT = Number(process.env.PORT || process.env.PAIR_API_PORT || 8000)
 pairingApi.listen(API_PORT, '0.0.0.0', () => { console.log(`Kingmd V4 pairing engine API listening on port ${API_PORT}`) })
 try {
-    const base = path.join(__dirname, 'sessions');
+    const base = SESSIONS_DIR;
     if (existsSync(base)) {
         const folders = fs.readdirSync(base).filter(f => /^\d{8,15}$/.test(f));
         for (const num of folders) {
