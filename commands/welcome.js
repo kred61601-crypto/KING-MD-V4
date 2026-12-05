@@ -36,7 +36,7 @@ async function handleJoinEvent(sock, id, participants) {
     const isWelcomeEnabled = await isWelcomeOn(id);
     if (!isWelcomeEnabled) return;
 
-    const customMessage = await getWelcome(id);
+    const customMessage = String(sock.__manageSettings?.welcomeMessage || '').trim() || await getWelcome(id);
     const groupMetadata = await sock.groupMetadata(id);
     const groupName = groupMetadata.subject;
     const groupDesc = groupMetadata.desc || 'No description available';
@@ -72,7 +72,11 @@ async function handleJoinEvent(sock, id, participants) {
                 finalMessage = customMessage
                     .replace(/{user}/g, mentionTag)
                     .replace(/{group}/g, groupName)
-                    .replace(/{description}/g, groupDesc);
+                    .replace(/{description}/g, groupDesc)
+                    .replace(/{desc}/g, groupDesc)
+                    .replace(/{count}/g, String(groupMetadata.participants.length))
+                    .replace(/{date}/g, new Date().toLocaleDateString())
+                    .replace(/{time}/g, new Date().toLocaleTimeString());
             } else {
                 const now = new Date();
                 const timeString = now.toLocaleString('en-US', {
@@ -132,7 +136,11 @@ async function handleJoinEvent(sock, id, participants) {
                 fallbackMessage = customMessage
                     .replace(/{user}/g, `@${displayName}`)
                     .replace(/{group}/g, groupName)
-                    .replace(/{description}/g, groupDesc);
+                    .replace(/{description}/g, groupDesc)
+                    .replace(/{desc}/g, groupDesc)
+                    .replace(/{count}/g, String(groupMetadata.participants.length))
+                    .replace(/{date}/g, new Date().toLocaleDateString())
+                    .replace(/{time}/g, new Date().toLocaleTimeString());
             } else {
                 fallbackMessage = `Welcome @${displayName} to ${groupName}! 🎉`;
             }

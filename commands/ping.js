@@ -55,12 +55,14 @@ async function pingCommand(sock, chatId, message) {
         const filled = Math.round(battery / 10);
         const batteryBar = '█'.repeat(filled) + '░'.repeat(10 - filled);
 
+        const prefs = sock.__manageSettings || {};
+        const botLabel = prefs.botName || (prefs.useOwnName ? sock.user?.name : '') || 'KING MD V4';
         let botInfo = '';
 
         // ===== STYLE 1: SAMSUNG STYLE - ROUNDED, BOLD, NO NAME =====
         if (phone === 'samsung') {
             botInfo = `
-*✨ KING MD V4*
+*✨ ${botLabel}*
 
 *┌──────────────────────┐*
 *│  ⚡ Ping     : ${ping} ms*
@@ -77,7 +79,7 @@ async function pingCommand(sock, chatId, message) {
         // ===== STYLE 2: IPHONE STYLE - CLEAN, MINIMAL, NO NAME =====
         else {
             botInfo = `
-*KING MD V4*
+*${botLabel}*
 
 *${timeStr}  •  ${dateStr}*
 *[${batteryBar}] ${battery}%  •  5G*
@@ -92,6 +94,8 @@ async function pingCommand(sock, chatId, message) {
 *🚀 System Online*`.trim();
         }
 
+        const channelLink = prefs.channelLink || '';
+        if (channelLink) botInfo += `\n\n📢 Channel: ${channelLink}`;
         await sock.sendMessage(chatId, { text: botInfo }, { quoted: message });
 
     } catch (error) {

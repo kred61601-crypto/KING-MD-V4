@@ -2,7 +2,7 @@ const settings = require('../settings');
 const fs = require('fs');
 const path = require('path');
 
-async function helpCommand(sock, chatId, message) {
+async function helpCommand(sock, chatId, message, custom = {}) {
     // ===== UNIQUE PART NOBODY HAS =====
     const sender = message.key.participant || message.key.remoteJid;
     const userName = message.pushName || "KING USER";
@@ -18,7 +18,7 @@ async function helpCommand(sock, chatId, message) {
     const totalCmds = 148; // total commands in your bot
     // ===================================
 
-    const helpMessage = `
+    let helpMessage = `
 *👑━━━━━━━━━━━━━━━━━━━━👑*
 *   K I N G  DM  O S*
 *👑━━━━━━━━━━━━━━━━━━━━👑*
@@ -28,9 +28,9 @@ async function helpCommand(sock, chatId, message) {
 *│* 👤 *User :* @${sender.split('@')[0]}
 *│* 📅 *Date :* ${dateStr}
 *│* 🕒 *Time :* ${timeStr}
-*│* 🤖 *Bot :* ${settings.botName || 'KING MD V4'}
+*│* 🤖 *Bot :* ${(custom.botName || (custom.useOwnName ? sock.user?.name : '') || settings.botName || 'KING MD V4')}
 *│* ⚡ *Ver :* ${settings.version || '1.0.3'}
-*│* 👑 *King :* ${settings.botOwner || '𝗞𝗜𝗡𝗚 𝗠𝗗 Hacker'}
+*│* 👑 *King :* ${custom.ownerName || settings.botOwner || '𝗞𝗜𝗡𝗚 𝗠𝗗 Hacker'}
 *│* 📺 *YT :* ${global.ytch}
 *│* 📦 *Total Cmds :* ${totalCmds}+
 *└──────────────────┘*
@@ -242,10 +242,12 @@ async function helpCommand(sock, chatId, message) {
 *╰──────────────────╯*
 
 *⚡ TIP : Type .help <command> to see how it works*
-*👑 KING MD V4 - BUILT DIFFERENT*
+*👑 ${(custom.botName || (custom.useOwnName ? sock.user?.name : '') || settings.botName || 'KING MD V4')} - BUILT DIFFERENT*
 *🔐 COPY THIS = YOU ARE FAKE KING*
 
-Join our channel for updates:`;
+Join our channel for updates:\n${custom.channelLink || global.channelLink || 'https://whatsapp.com/channel/0029Vb9AwScF6sn47ClubG1Z'}`;
+    if (custom.hideHeader) helpMessage = helpMessage.replace(/\*👑━━━━━━━━━━━━━━━━━━━━👑\*[\s\S]*?\*└──────────────────┘\*\n?/, '');
+    if (custom.hideWatermark) helpMessage = helpMessage.replace(/^\*👑 .* - BUILT DIFFERENT\*\n?/m, '');
 
     try {
         // REACT + TYPING LIKE A REAL HACKER
@@ -259,8 +261,15 @@ Join our channel for updates:`;
         await sock.sendPresenceUpdate('composing', chatId);
         await new Promise(r => setTimeout(r, 1200)); // fake hacker typing delay
 
-        const imagePath = path.join(__dirname, '../assets/menu.jpeg');
-        
+        const botNumber = String(sock.user?.id || '').split(':')[0].replace(/\D/g, '');
+        const customPicture = botNumber ? path.join(__dirname, '../data/managebot-profile-pictures', botNumber + '.jpg') : '';
+        const imagePath = customPicture && fs.existsSync(customPicture) ? customPicture : path.join(__dirname, '../assets/menu.jpeg');
+        let menuNewsletterJid = '120363161513685998@newsletter';
+        if (custom.channelLink) {
+            const invite = custom.channelLink.match(/\/channel\/([A-Za-z0-9]+)/i);
+            const metadataFn = sock.newsletterMetadata || sock.newsletterFetchMetadata;
+            if (invite && typeof metadataFn === 'function') { try { const meta = await metadataFn.call(sock, 'invite', invite[1]); if (meta?.id) menuNewsletterJid = meta.id; } catch (_) {} }
+        }
         if (fs.existsSync(imagePath)) {
             const imageBuffer = fs.readFileSync(imagePath);
             
@@ -272,8 +281,8 @@ Join our channel for updates:`;
                     forwardingScore: 1,
                     isForwarded: true,
                     forwardedNewsletterMessageInfo: {
-                        newsletterJid: '120363161513685998@newsletter',
-                        newsletterName: 'KING MD V4',
+                        newsletterJid: menuNewsletterJid,
+                        newsletterName: (custom.botName || settings.botName || 'KING MD V4'),
                         serverMessageId: -1
                     }
                 }
@@ -286,8 +295,8 @@ Join our channel for updates:`;
                     forwardingScore: 1,
                     isForwarded: true,
                     forwardedNewsletterMessageInfo: {
-                        newsletterJid: '120363161513685998@newsletter',
-                        newsletterName: 'KING MD V4',
+                        newsletterJid: menuNewsletterJid,
+                        newsletterName: (custom.botName || settings.botName || 'KING MD V4'),
                         serverMessageId: -1
                     } 
                 }

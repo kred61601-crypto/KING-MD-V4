@@ -35,7 +35,7 @@ async function handleLeaveEvent(sock, id, participants) {
     const isGoodbyeEnabled = await isGoodByeOn(id);
     if (!isGoodbyeEnabled) return;
 
-    const customMessage = await getGoodbye(id);
+    const customMessage = String(sock.__manageSettings?.goodbyeMessage || '').trim() || await getGoodbye(id);
     const groupMetadata = await sock.groupMetadata(id);
     const groupName = groupMetadata.subject;
 
