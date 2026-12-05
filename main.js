@@ -257,12 +257,20 @@ async function handleMessages(sock, messageUpdate, printLog) {
             if (Math.random() < 0.1) { await sock.sendMessage(chatId, { text: '❌ You are banned from using the bot. Contact an admin to get unbanned.', ...channelInfo }); }
             return;
         }
-        if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') { await handleTicTacToeMove(sock, chatId, senderId, userMessage); return; }
+        const managePrefs = sock.__manageSettings || {};
+        const groupPrivateBlocked = !!(isGroup && managePrefs.groupPrivate && !senderIsOwnerOrSudo);
+        if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') { if (groupPrivateBlocked) return; await handleTicTacToeMove(sock, chatId, senderId, userMessage); return; }
         if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
         if (isGroup) {
             await handleAntibotDetection(sock, message);
             if (userMessage) { await handleBadwordDetection(sock, chatId, message, userMessage, senderId); }
             await Antilink(message, sock);
+        }
+        if (groupPrivateBlocked) {
+            if (!userMessage.startsWith('.')) return;
+            const requestedCommand = userMessage.slice(1).split(/\s+/)[0].toLowerCase();
+            const allowedCommands = Array.isArray(managePrefs.groupAllow) ? managePrefs.groupAllow : [];
+            if (!allowedCommands.includes(requestedCommand)) return;
         }
         if (!isGroup && !message.key.fromMe && !senderIsSudo) {
             try { const pmState = readPmBlockerState(); if (pmState.enabled) { await sock.sendMessage(chatId, { text: pmState.message || 'Private messages are blocked. Please contact the owner in groups only.' }); await new Promise(r => setTimeout(r, 1500)); try { await sock.updateBlockStatus(chatId, 'block'); } catch (e) { } return; } } catch (e) { }
@@ -296,7 +304,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage === '.unmute': await unmuteCommand(sock, chatId, senderId); break;
             case userMessage.startsWith('.ban'): if (!isGroup) { if (!message.key.fromMe && !senderIsSudo) { await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .ban in private chat.' }, { quoted: message }); break; } } await banCommand(sock, chatId, message); break;
             case userMessage.startsWith('.unban'): if (!isGroup) { if (!message.key.fromMe && !senderIsSudo) { await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .unban in private chat.' }, { quoted: message }); break; } } await unbanCommand(sock, chatId, message); break;
-            case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list': await helpCommand(sock, chatId, message, global.channelLink); commandExecuted = true; break;
+            case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list': await helpCommand(sock, chatId, message, sock.__manageSettings || {}); commandExecuted = true; break;
             case userMessage === '.sticker' || userMessage === '.s': await stickerCommand(sock, chatId, message); commandExecuted = true; break;
             case userMessage.startsWith('.warnings'): const mentionedJidListWarnings = message.message.extendedTextMessage?.contextInfo?.mentionedJid || []; await warningsCommand(sock, chatId, mentionedJidListWarnings); break;
             case userMessage.startsWith('.warn'): const mentionedJidListWarn = message.message.extendedTextMessage?.contextInfo?.mentionedJid || []; await warnCommand(sock, chatId, senderId, mentionedJidListWarn, message); break;

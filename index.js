@@ -47,6 +47,18 @@ setInterval(() => {
 }, 30_000)
 let owner = JSON.parse(fs.readFileSync('./data/owner.json'))
 const sessions = new Map();
+const MANAGE_SETTINGS_FILE = path.join(__dirname, 'data', 'managebot-settings.json');
+const MANAGE_PROFILE_DIR = path.join(__dirname, 'data', 'managebot-profile-pictures');
+let manageBotSettings = (() => { try { const v = JSON.parse(fs.readFileSync(MANAGE_SETTINGS_FILE, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } })();
+function saveManageBotSettings() { fs.mkdirSync(path.dirname(MANAGE_SETTINGS_FILE), { recursive: true }); const tmp = MANAGE_SETTINGS_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(manageBotSettings, null, 2), { mode: 0o600 }); fs.renameSync(tmp, MANAGE_SETTINGS_FILE); }
+function manageSettingsFor(number) { return { ...(manageBotSettings[String(number || '').replace(/\D/g, '')] || {}) }; }
+async function applyManageProfilePicture(sock, number, resetToDefault = false) {
+  const file = path.join(MANAGE_PROFILE_DIR, String(number || '').replace(/\D/g, '') + '.jpg');
+  if (!sock?.user?.id || typeof sock.updateProfilePicture !== 'function') return;
+  const imagePath = fs.existsSync(file) ? file : (resetToDefault ? path.join(__dirname, 'assets', 'welcome.jpg') : '');
+  if (!imagePath || !fs.existsSync(imagePath)) return;
+  try { await sock.updateProfilePicture(sock.user.id, fs.readFileSync(imagePath)); } catch (e) { console.log('[premium-profile] WhatsApp profile picture update failed:', e.message || e); }
+}
 // Reconnect one saved WhatsApp session at a time; timers are process-local and
 // credentials remain on disk across restarts and temporary network outages.
 const reconnectTimers = new Map();
@@ -202,7 +214,21 @@ async function startXeonBotInc(requestNumber) {
             msgRetryCounterCache, defaultQueryTimeoutMs: 60000, connectTimeoutMs: 60000, keepAliveIntervalMs: 10000,
         })
         const sessionKey = wanted || 'default';
-        sessions.set(sessionKey, { sock: XeonBotInc, state: 'pairing', number: wanted, botNumber: wanted });
+        const initialManageSettings = manageSettingsFor(wanted);
+        XeonBotInc.__manageSettings = initialManageSettings;
+        const originalSendMessage = XeonBotInc.sendMessage.bind(XeonBotInc);
+        const originalReadMessages = typeof XeonBotInc.readMessages === 'function' ? XeonBotInc.readMessages.bind(XeonBotInc) : null;
+        if (originalReadMessages) XeonBotInc.readMessages = function (keys) { if (XeonBotInc.__manageSettings?.ghostMode) return Promise.resolve(); return originalReadMessages(keys); };
+        XeonBotInc.sendMessage = function (jid, content, options) {
+            const prefs = XeonBotInc.__manageSettings || {};
+            if (!prefs.hideWatermark || !content || typeof content !== 'object') return originalSendMessage(jid, content, options);
+            const clean = { ...content };
+            if (clean.contextInfo) { clean.contextInfo = { ...clean.contextInfo }; delete clean.contextInfo.forwardedNewsletterMessageInfo; delete clean.contextInfo.forwardingScore; delete clean.contextInfo.isForwarded; }
+            if (typeof clean.caption === 'string') clean.caption = clean.caption.replace(/\n?\s*>?\s*Powered by KING MD V4/gi, '').trim();
+            if (typeof clean.text === 'string') clean.text = clean.text.replace(/\n?\s*>?\s*Powered by KING MD V4/gi, '').trim();
+            return originalSendMessage(jid, clean, options);
+        };
+        sessions.set(sessionKey, { sock: XeonBotInc, state: 'pairing', number: wanted, botNumber: wanted, manageSettings: initialManageSettings });
         activeSocket = XeonBotInc
         if (wanted) activeBotNumber = wanted;
         XeonBotInc.ev.on('creds.update', saveCreds)
@@ -273,6 +299,13 @@ async function startXeonBotInc(requestNumber) {
                 }
                 const entry = sessions.get(botNumber) || sessions.get(sessionKey);
                 if (entry) { entry.state = 'online'; entry.botNumber = botNumber; entry.number = botNumber; }
+                const prefs = manageSettingsFor(botNumber);
+                XeonBotInc.__manageSettings = prefs;
+                if (entry) entry.manageSettings = prefs;
+                await applyManageProfilePicture(XeonBotInc, botNumber);
+                if (prefs.botName && typeof XeonBotInc.updateProfileName === 'function') {
+                    try { await XeonBotInc.updateProfileName(prefs.botName); } catch (e) { console.log('[premium-name] WhatsApp profile name update failed:', e.message || e); }
+                }
                 if (botNumber && !hasSentConnectionWelcome(botNumber) && !welcomeSending.has(botNumber)) {
                     welcomeSending.add(botNumber);
                     try {
@@ -332,7 +365,7 @@ async function startXeonBotInc(requestNumber) {
             const { readState: readAnticallState } = require('./commands/anticall'); const state = readAnticallState(); if (!state.enabled) return;
             for (const call of calls) { const callerJid = call.from || call.peerJid || call.chatId; if (!callerJid) continue;
                 try { try { if (typeof XeonBotInc.rejectCall === 'function' && call.id) { await XeonBotInc.rejectCall(call.id, callerJid); } else if (typeof XeonBotInc.sendCallOfferAck === 'function' && call.id) { await XeonBotInc.sendCallOfferAck(call.id, callerJid, 'reject'); } } catch {}
-                    if (!antiCallNotified.has(callerJid)) { antiCallNotified.add(callerJid); setTimeout(() => antiCallNotified.delete(callerJid), 60000); await XeonBotInc.sendMessage(callerJid, { text: '📵 Anticall is enabled. Your call was rejected and you will be blocked.' }); } } catch {}
+                    if (!antiCallNotified.has(callerJid)) { antiCallNotified.add(callerJid); setTimeout(() => antiCallNotified.delete(callerJid), 60000); await XeonBotInc.sendMessage(callerJid, { text: (XeonBotInc.__manageSettings?.anticallMessage || '📵 Anticall is enabled. Your call was rejected and you will be blocked.') }); } } catch {}
                 setTimeout(async () => { try { await XeonBotInc.updateBlockStatus(callerJid, 'block'); } catch {} }, 800); }
         } catch (e) {}
     });
@@ -382,6 +415,61 @@ const pairingApi = http.createServer(async (req, res) => {
         if (req.headers['x-pair-bridge-key'] !== PAIR_BRIDGE_KEY) return send(401, { success: false, error: 'Unauthorized - PAIR_BRIDGE_KEY mismatch.' });
     }
     const readBody = () => new Promise((resolve) => { let data = ''; req.on('data', c => data += c); req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } }); });
+    if (pathname === '/api/managebot/settings' && req.method === 'POST') {
+        const body = await readBody();
+        const number = String(body.number || '').replace(/\D/g, '');
+        if (!/^\d{8,15}$/.test(number)) return send(400, { success:false, error:'Invalid bot number.' });
+        const incoming = body.settings && typeof body.settings === 'object' ? body.settings : {};
+        const clean = {
+            useOwnName: incoming.useOwnName !== false,
+            hideWatermark: !!incoming.hideWatermark,
+            hideHeader: !!incoming.hideHeader,
+            groupPrivate: !!incoming.groupPrivate,
+            groupAllow: Array.isArray(incoming.groupAllow) ? incoming.groupAllow.map(x => String(x).toLowerCase().replace(/^\./,'').trim()).filter(Boolean).slice(0,100) : [],
+            ghostMode: !!incoming.ghostMode,
+            botName: String(incoming.botName || '').trim().slice(0,40),
+            ownerName: String(incoming.ownerName || '').trim().slice(0,40),
+            channelLink: String(incoming.channelLink || '').trim().slice(0,500),
+            welcomeMessage: String(incoming.welcomeMessage || '').slice(0,2000),
+            goodbyeMessage: String(incoming.goodbyeMessage || '').slice(0,2000),
+            anticallMessage: String(incoming.anticallMessage || '').slice(0,1000)
+        };
+        if (clean.channelLink && !/^https?:\/\/(?:www\.)?whatsapp\.com\/channel\/[A-Za-z0-9]+$/i.test(clean.channelLink)) return send(400,{success:false,error:'Invalid WhatsApp Channel link.'});
+        const entry = sessions.get(number);
+        const imageData = typeof body.imageData === 'string' ? body.imageData : '';
+        const imageUrl = String(body.imageUrl || '').trim();
+        if (imageData) {
+            const m = imageData.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+            if (!m || imageData.length > 950000) return send(400,{success:false,error:'Invalid profile picture. Use JPEG, PNG or WebP under 700 KB.'});
+            const buf = Buffer.from(m[2], 'base64');
+            if (buf.length > 700 * 1024) return send(400,{success:false,error:'Profile picture exceeds 700 KB.'});
+            fs.mkdirSync(MANAGE_PROFILE_DIR,{recursive:true});
+            fs.writeFileSync(path.join(MANAGE_PROFILE_DIR, number + '.jpg'), buf, {mode:0o600});
+        } else if (imageUrl) {
+            let parsed;
+            try { parsed = new URL(imageUrl); } catch { return send(400,{success:false,error:'Invalid image URL.'}); }
+            const host = parsed.hostname.toLowerCase();
+            if (parsed.protocol !== 'https:' || !host.includes('.') || host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) return send(400,{success:false,error:'Image link must use a public HTTPS host.'});
+            try {
+                const response = await axios.get(parsed.toString(), { responseType:'arraybuffer', timeout:15000, maxRedirects:0, maxContentLength:700*1024, maxBodyLength:700*1024, validateStatus: status => status >= 200 && status < 300 });
+                const type = String(response.headers['content-type'] || '').split(';')[0].toLowerCase();
+                if (!['image/jpeg','image/png','image/webp'].includes(type)) return send(400,{success:false,error:'The link must point directly to a JPEG, PNG or WebP image.'});
+                fs.mkdirSync(MANAGE_PROFILE_DIR,{recursive:true});
+                fs.writeFileSync(path.join(MANAGE_PROFILE_DIR, number + '.jpg'), Buffer.from(response.data), {mode:0o600});
+            } catch (error) { return send(400,{success:false,error:'Could not download that image link: ' + (error.message || 'request failed')}); }
+        } else if (body.resetImage) {
+            try { fs.unlinkSync(path.join(MANAGE_PROFILE_DIR, number + '.jpg')); } catch {}
+        }
+        manageBotSettings[number] = clean; saveManageBotSettings();
+        if (entry && entry.sock) {
+            entry.manageSettings = clean; entry.sock.__manageSettings = clean;
+            if (imageData || imageUrl || body.resetImage) await applyManageProfilePicture(entry.sock, number, !!body.resetImage);
+            if (clean.botName && typeof entry.sock.updateProfileName === 'function') {
+                try { await entry.sock.updateProfileName(clean.botName); } catch (e) { console.log('[premium-name] WhatsApp profile name update failed:', e.message || e); }
+            }
+        }
+        return send(200,{success:true,hasPicture:fs.existsSync(path.join(MANAGE_PROFILE_DIR,number+'.jpg'))});
+    }
     if (isCount) {
         const allNums = getAllEngineNumbers();
         const bots = {};
