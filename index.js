@@ -18,6 +18,7 @@ const {
     useMultiFileAuthState,
     DisconnectReason,
     fetchLatestBaileysVersion,
+    Browsers,
     generateForwardMessageContent,
     prepareWAMessageMedia,
     generateWAMessageFromContent,
@@ -67,6 +68,8 @@ let activeSocket = null
 let activeBotNumber = ""
 let activeBotState = "offline"
 const pairAttempts = new Map()
+const pairIssuedAt = new Map()
+const pairLocks = new Set()
 global.botname = "KING MD V4"
 global.themeemoji = "•"
 
@@ -111,7 +114,7 @@ function saveManagePassword(botNumber, password) {
   if (!managePasswords[n]) { managePasswords[n] = cleanedPassword; writeJsonMap(MANAGE_PASSWORD_FILE, managePasswords); }
 }
 async function syncManagePasswordToPanel(botNumber, candidatePassword, forceReset) {
-  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmdv4.onrender.com').replace(/\/+$/, '');
+  const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || 'https://kingmdv-4-mww2.vercel.app').replace(/\/+$/, '');
   if (!panelUrl) { if (forceReset) throw new Error('KING MD panel URL is not configured on the engine.'); return String(candidatePassword).replace(/\s/g, '').trim().toUpperCase(); }
   try {
     const response = await axios.post(panelUrl + '/api/bot/set-password-from-bot', {
@@ -152,6 +155,35 @@ function isNumberAlreadyRegistered(number){
     const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
     return creds && creds.registered === true;
   } catch { return false; }
+}
+async function discardIncompletePairing(number) {
+  const n = String(number || '').replace(/\D/g, '');
+  if (!n || isNumberAlreadyRegistered(n)) return false;
+  const entry = sessions.get(n);
+  if (entry?.sock) {
+    entry.sock.__intentionalPairReset = true;
+    try { if (typeof entry.sock.end === 'function') entry.sock.end(new Error('Pairing request replaced')); } catch {}
+    try { if (entry.sock.ws && typeof entry.sock.ws.close === 'function') entry.sock.ws.close(); } catch {}
+  }
+  sessions.delete(n);
+  const folder = path.join(__dirname, 'sessions', n);
+  try { rmSync(folder, { recursive: true, force: true }); } catch (error) {
+    console.warn('[pair] Could not clear incomplete session folder:', error.message || error);
+  }
+  pairIssuedAt.delete(n);
+  return true;
+}
+async function waitForPairingQr(number, sock, timeoutMs = 8000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const entry = sessions.get(String(number));
+    if (!entry || entry.sock !== sock) return false;
+    if (entry.state === 'online' || sock.user?.id) return 'connected';
+    if (entry.qr) return true;
+    if (entry.state === 'offline' || entry.state === 'close' || entry.state === 'closed') return false;
+    await delay(250);
+  }
+  return false;
 }
 // Migrate bots that already had a password on the old engine: that password was
 // created inside connection.open, so these registered sessions already received
@@ -207,7 +239,7 @@ async function startXeonBotInc(requestNumber) {
         const msgRetryCounterCache = new NodeCache()
         const XeonBotInc = makeWASocket({
             version, logger: pino({ level: 'silent' }), printQRInTerminal: false,
-            browser: ["Ubuntu", "Chrome", "20.0.04"],
+            browser: Browsers.ubuntu("Chrome"),
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })) },
             markOnlineOnConnect: true, generateHighQualityLinkPreview: true, syncFullHistory: false,
             getMessage: async (key) => { let jid = jidNormalizedUser(key.remoteJid); let msg = await store.loadMessage(jid, key.id); return msg?.message || "" },
@@ -259,6 +291,7 @@ async function startXeonBotInc(requestNumber) {
     }
     XeonBotInc.public = true; XeonBotInc.serializeM = (m) => smsg(XeonBotInc, m, store)
     XeonBotInc.ev.on('connection.update', async (s) => {
+        if (XeonBotInc.__intentionalPairReset) return;
         const { connection, lastDisconnect, qr } = s
         if (qr) { const liveEntry = sessions.get(sessionKey); if (liveEntry) { liveEntry.qr = qr; liveEntry.qrUpdatedAt = Date.now(); } console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.')) }
         if (connection === 'connecting') {
@@ -273,6 +306,7 @@ async function startXeonBotInc(requestNumber) {
             activeBotState = 'online'
             try { activeBotNumber = String(XeonBotInc.user.id.split(':')[0] || '').replace(/\D/g, ''); } catch {}
             if (activeBotNumber) {
+                pairIssuedAt.delete(activeBotNumber);
                 const realKey = activeBotNumber;
                 reconnectAttempts.delete(realKey);
                 const pendingReconnect = reconnectTimers.get(realKey);
@@ -343,11 +377,21 @@ async function startXeonBotInc(requestNumber) {
                 const pending = reconnectTimers.get(numberForReconnect);
                 if (pending) { clearTimeout(pending); reconnectTimers.delete(numberForReconnect); }
                 reconnectAttempts.delete(numberForReconnect);
+                pairIssuedAt.delete(numberForReconnect);
                 console.log(chalk.red('Session logged out. Please re-authenticate.'));
                 return;
             }
-            // Network loss, server restart, stream errors and conflicts all retain
-            // the auth files and retry automatically. A conflict is not a logout.
+            // An unregistered device is only a temporary pairing attempt. Do not
+            // start an endless reconnect loop after a rejected/expired pairing code.
+            if (state.creds?.registered !== true) {
+                const current = sessions.get(sessionKey);
+                if (current?.sock === XeonBotInc) sessions.delete(sessionKey);
+                if (sessions.get(numberForReconnect)?.sock === XeonBotInc) sessions.delete(numberForReconnect);
+                pairIssuedAt.delete(numberForReconnect);
+                return;
+            }
+            // Network loss, server restart, stream errors and conflicts for an
+            // already registered device retain auth files and retry automatically.
             if (numberForReconnect) {
                 const current = sessions.get(sessionKey);
                 if (current?.sock === XeonBotInc) sessions.delete(sessionKey);
@@ -665,43 +709,78 @@ const pairingApi = http.createServer(async (req, res) => {
                     scheduleSessionReconnect(number);
                 }
                 return send(409, {
-                    success: false,
-                    code: 'ALREADY_CONNECTED',
-                    state: 'reconnecting',
-                    error: 'This WhatsApp number is already linked. KING MD is restoring its saved session; a new pairing code is not required.'
+                    success: false, code: 'ALREADY_CONNECTED', state: 'reconnecting',
+                    error: 'This WhatsApp number already has a saved linked session. KING MD is restoring it; a new code is not needed.'
                 });
             }
             return send(409, { success: false, code: 'ALREADY_CONNECTED', state: 'online', error: 'Already connected' });
         }
-        let entry = sessions.get(number);
-        let sock = entry?.sock;
-        if (!sock) {
-            try { sock = await startXeonBotInc(number); entry = sessions.get(number); } catch (e) { return send(503, { success: false, error: 'Pairing engine is starting. Please try again shortly.' }); }
+
+        // Do not reuse a stale, unregistered Baileys socket. WhatsApp pairing
+        // requests are bound to the socket that generated the code.
+        const issuedAt = pairIssuedAt.get(number) || 0;
+        if (entryBefore && issuedAt && now - issuedAt < 60 * 1000) {
+            return send(409, {
+                success: false, code: 'PAIR_CODE_ACTIVE', state: 'pairing',
+                expiresInMs: Math.max(0, 60 * 1000 - (now - issuedAt)),
+                error: 'A pairing code was just issued for this number. Use that code first, or wait for it to expire before requesting another.'
+            });
         }
-        if (!sock) return send(503, { success: false, error: 'Pairing engine is starting. Please try again shortly.' });
-        if (sock.__pairCodePending) return send(429, { success: false, error: 'A pairing code is already being generated for this number. Please wait.' });
+        if (pairLocks.has(number)) {
+            return send(429, { success: false, error: 'A pairing request is already running for this number. Please wait.' });
+        }
+        pairLocks.add(number);
+        let sock = null;
         try {
+            if (entryBefore || existsSync(path.join(__dirname, 'sessions', number))) {
+                await discardIncompletePairing(number);
+            }
+            sock = await startXeonBotInc(number);
+            if (!sock) return send(503, { success: false, error: 'WhatsApp could not start a pairing session. Please try again.' });
+            const entry = sessions.get(number);
+            if (entry?.state === 'offline' || sock.__pairCodePending) {
+                return send(503, { success: false, error: 'WhatsApp is reconnecting. Wait a few seconds and request a fresh code.' });
+            }
             sock.__pairCodePending = true;
-            if (sock.authState?.creds?.registered) {
-                return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'Already connected' });
+            // Baileys emits a QR update when its WebSocket is ready for the
+            // pairing-code handshake. Requesting a code before this event can
+            // produce a code that WhatsApp refuses to link.
+            const ready = await waitForPairingQr(number, sock, 25000);
+            if (ready === 'connected' || isNumberAlreadyRegistered(number)) {
+                return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'This number has already completed WhatsApp linking.' });
             }
-            await delay(2500);
+            if (!ready) {
+                await discardIncompletePairing(number);
+                return send(503, { success: false, error: 'WhatsApp did not become ready for pairing. Wait a few seconds and request a fresh code.' });
+            }
             let rawCode = '';
-            let lastErr = null;
-            for (let attempt = 1; attempt <= 3; attempt++) {
-                try { rawCode = await sock.requestPairingCode(number); if (rawCode) break; }
-                catch (e) { lastErr = e; console.log(`[pair] Attempt ${attempt} failed for ${number}:`, e?.message); await delay(2000); }
-            }
-            if (!rawCode) {
-                console.error('[pair-api] All attempts failed for', number, lastErr?.message);
-                return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 5 seconds.' });
+            try {
+                // No custom/branding string: only WhatsApp's own generated code
+                // is accepted and returned to the app.
+                rawCode = await sock.requestPairingCode(number);
+            } catch (error) {
+                console.error('[pair-api] WhatsApp rejected pairing request for', number, error?.message || error);
+                await discardIncompletePairing(number);
+                return send(503, { success: false, error: 'WhatsApp could not issue a pairing code. Wait a few seconds and request a new one.' });
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            if (!/^[A-Z0-9]{8}$/.test(clean)) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
+            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
+                console.error('[pair-api] WhatsApp returned an invalid pairing code format for', number);
+                await discardIncompletePairing(number);
+                return send(502, { success: false, error: 'WhatsApp did not return a valid 8-character code. Please request a new one.' });
+            }
             const code = clean.slice(0, 4) + '-' + clean.slice(4);
+            pairIssuedAt.set(number, Date.now());
             recent.push(now); pairAttempts.set(ip, recent);
-            return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
-        } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
+            return send(200, { success: true, pairingCode: code, code, displayCode: code, state: 'pairing', expiresInMs: 60000 });
+        } catch (error) {
+            console.error('[pair-api] Pairing code request failed for', number, error?.message || error);
+            await discardIncompletePairing(number);
+            return send(503, { success: false, error: 'WhatsApp is still preparing your session. Wait a few seconds and try again.' });
+        } finally {
+            if (sock) sock.__pairCodePending = false;
+            pairLocks.delete(number);
+        }
     }
 })
 const API_PORT = Number(process.env.PORT || process.env.PAIR_API_PORT || 8000)
