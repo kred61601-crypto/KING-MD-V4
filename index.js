@@ -182,9 +182,6 @@ function isWhatsAppSocketOpen(sock) {
   return !!(ws && (ws.isOpen === true || ws.readyState === 1 || ws.socket?.readyState === 1));
 }
 async function waitForPairingSocket(number, sock, timeoutMs = 25000) {
-  // Baileys documents that requestPairingCode must wait for a connection.update
-  // connecting/QR event. A raw WebSocket OPEN state alone is not proof that the
-  // WhatsApp pairing handshake is ready.
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const entry = sessions.get(String(number));
@@ -238,11 +235,54 @@ function scheduleSessionReconnect(number) {
   if (typeof timer.unref === 'function') timer.unref();
   reconnectTimers.set(n, timer);
 }
+// WhatsApp can reject Baileys' bundled/fetched repository version with HTTP 405.
+// Read the active client_revision from the real WhatsApp Web page first. This
+// avoids changing package.json or relying on an outdated Baileys constant.
+let liveWaVersionCache = null;
+let liveWaVersionCacheAt = 0;
+async function getCurrentWhatsAppWebVersion() {
+    const now = Date.now();
+    if (liveWaVersionCache && now - liveWaVersionCacheAt < 10 * 60 * 1000) {
+        return liveWaVersionCache;
+    }
+    const response = await axios.get('https://web.whatsapp.com/', {
+        timeout: 15000,
+        maxRedirects: 5,
+        responseType: 'text',
+        headers: {
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1'
+        }
+    });
+    const html = typeof response.data === 'string' ? response.data : String(response.data || '');
+    const match = html.match(/["']client_revision["']\s*:\s*(\d+)/i);
+    if (!match) throw new Error('WhatsApp Web client_revision was not found in the live page');
+    const revision = Number(match[1]);
+    if (!Number.isSafeInteger(revision) || revision <= 0) throw new Error('WhatsApp Web returned an invalid client revision');
+    liveWaVersionCache = [2, 3000, revision];
+    liveWaVersionCacheAt = now;
+    return liveWaVersionCache;
+}
+
 async function startXeonBotInc(requestNumber) {
     const wanted = String(requestNumber || '').replace(/\D/g, '');
     const sessionFolder = wanted ? path.join(__dirname, 'sessions', wanted) : path.join(__dirname, 'session');
     try {
-        let { version, isLatest } = await fetchLatestBaileysVersion()
+        let version;
+        try {
+            version = await getCurrentWhatsAppWebVersion();
+            console.log(`[KING MD V4] Using live WhatsApp Web version ${version.join('.')}`);
+        } catch (liveVersionError) {
+            console.warn('[KING MD V4] Could not read live WhatsApp Web version; using Baileys fallback:', liveVersionError?.message || liveVersionError);
+            const fallbackVersion = await fetchLatestBaileysVersion();
+            version = fallbackVersion.version;
+            console.warn(`[KING MD V4] Baileys fallback version: ${version.join('.')}; if WhatsApp still returns 405, live version lookup must be reachable from Render.`);
+        }
         if (wanted && sessions.has(wanted) && sessions.get(wanted).sock) {
             return sessions.get(wanted).sock;
         }
@@ -376,7 +416,7 @@ async function startXeonBotInc(requestNumber) {
             const statusCode = lastDisconnect?.error?.output?.statusCode; const errMsg = String(lastDisconnect?.error?.message || lastDisconnect?.error || '')
             const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401
             const numberForReconnect = wanted || String(XeonBotInc.user?.id || '').split(':')[0].replace(/\D/g, '')
-            console.log(chalk.red(`Connection closed; statusCode=${statusCode || 'unknown'}; logged_out=${isLoggedOut}; reason=${errMsg || 'unknown'}`))
+            console.log(chalk.red(`Connection closed due to ${lastDisconnect?.error}; logged_out=${isLoggedOut}`))
             if (isLoggedOut) {
                 activeBotState = 'offline';
                 if (numberForReconnect && activeBotNumber === numberForReconnect) activeBotNumber = "";
@@ -552,7 +592,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             if (entry && deviceId) entry.deviceId = deviceId;
             const startedAt = Date.now();
-            while (entry && !entry.qr && entry.state !== 'online' && Date.now() - startedAt < 35000) {
+            while (entry && !entry.qr && entry.state !== 'online' && Date.now() - startedAt < 25000) {
                 await delay(500);
                 entry = sessions.get(sessionKey) || [...sessions.values()].find(x => x.deviceId === deviceId);
             }
@@ -785,7 +825,8 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
             if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
-                console.error('[pair-api] WhatsApp returned an invalid pairing code format for', number);
+                console.error('[pair-api] WhatsApp returned an unusable pairing code for', number,
+                    `(type=${rawCode == null ? String(rawCode) : typeof rawCode}, rawLength=${String(rawCode || '').length}, normalizedLength=${clean.length})`);
                 await discardIncompletePairing(number);
                 return send(502, { success: false, error: 'WhatsApp did not return a valid 8-character code. Please request a new one.' });
             }
