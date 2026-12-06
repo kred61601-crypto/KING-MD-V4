@@ -779,11 +779,18 @@ const pairingApi = http.createServer(async (req, res) => {
                 await discardIncompletePairing(number);
                 return send(503, { success: false, error: 'WhatsApp could not issue a pairing code. Wait a few seconds and request a new one.' });
             }
+            // requestPairingCode() already returns the code issued by WhatsApp.
+            // Keep its full alphanumeric alphabet: some WhatsApp/Baileys builds
+            // return characters outside the narrower Crockford alphabet.
+            // Never manufacture a replacement code; only normalize separators.
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
-                console.error('[pair-api] WhatsApp returned an invalid pairing code format for', number);
+            if (!/^[A-Z0-9]{8}$/.test(clean)) {
+                const rawLength = String(rawCode || '').length;
+                const rawType = rawCode == null ? String(rawCode) : typeof rawCode;
+                console.error('[pair-api] WhatsApp returned an unusable pairing code for', number,
+                    `(type=${rawType}, rawLength=${rawLength}, normalizedLength=${clean.length})`);
                 await discardIncompletePairing(number);
-                return send(502, { success: false, error: 'WhatsApp did not return a valid 8-character code. Please request a new one.' });
+                return send(502, { success: false, error: 'WhatsApp did not return a usable 8-character pairing code. Wait a few seconds and request a fresh code.' });
             }
             const code = clean.slice(0, 4) + '-' + clean.slice(4);
             pairIssuedAt.set(number, Date.now());
