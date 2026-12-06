@@ -181,13 +181,16 @@ function isWhatsAppSocketOpen(sock) {
   const ws = sock && sock.ws;
   return !!(ws && (ws.isOpen === true || ws.readyState === 1 || ws.socket?.readyState === 1));
 }
-async function waitForPairingSocket(number, sock, timeoutMs = 18000) {
+async function waitForPairingSocket(number, sock, timeoutMs = 25000) {
+  // Baileys documents that requestPairingCode must wait for a connection.update
+  // connecting/QR event. A raw WebSocket OPEN state alone is not proof that the
+  // WhatsApp pairing handshake is ready.
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const entry = sessions.get(String(number));
     if (!entry || entry.sock !== sock) return false;
     if (entry.state === 'online' || sock.user?.id) return 'connected';
-    if (isWhatsAppSocketOpen(sock)) return true;
+    if (sock.__pairingReadyAt) return true;
     if (entry.state === 'offline' || entry.state === 'close' || entry.state === 'closed') return false;
     await delay(150);
   }
@@ -301,6 +304,7 @@ async function startXeonBotInc(requestNumber) {
     XeonBotInc.ev.on('connection.update', async (s) => {
         if (XeonBotInc.__intentionalPairReset) return;
         const { connection, lastDisconnect, qr } = s
+        if (connection === 'connecting' || qr) XeonBotInc.__pairingReadyAt = Date.now();
         if (qr) { const liveEntry = sessions.get(sessionKey); if (liveEntry) { liveEntry.qr = qr; liveEntry.qrUpdatedAt = Date.now(); } console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.')) }
         if (connection === 'connecting') {
             const restoringSavedLogin = state.creds?.registered === true;
@@ -372,7 +376,7 @@ async function startXeonBotInc(requestNumber) {
             const statusCode = lastDisconnect?.error?.output?.statusCode; const errMsg = String(lastDisconnect?.error?.message || lastDisconnect?.error || '')
             const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401
             const numberForReconnect = wanted || String(XeonBotInc.user?.id || '').split(':')[0].replace(/\D/g, '')
-            console.log(chalk.red(`Connection closed due to ${lastDisconnect?.error}; logged_out=${isLoggedOut}`))
+            console.log(chalk.red(`Connection closed; statusCode=${statusCode || 'unknown'}; logged_out=${isLoggedOut}; reason=${errMsg || 'unknown'}`))
             if (isLoggedOut) {
                 activeBotState = 'offline';
                 if (numberForReconnect && activeBotNumber === numberForReconnect) activeBotNumber = "";
@@ -548,7 +552,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             if (entry && deviceId) entry.deviceId = deviceId;
             const startedAt = Date.now();
-            while (entry && !entry.qr && entry.state !== 'online' && Date.now() - startedAt < 25000) {
+            while (entry && !entry.qr && entry.state !== 'online' && Date.now() - startedAt < 35000) {
                 await delay(500);
                 entry = sessions.get(sessionKey) || [...sessions.values()].find(x => x.deviceId === deviceId);
             }
@@ -779,18 +783,11 @@ const pairingApi = http.createServer(async (req, res) => {
                 await discardIncompletePairing(number);
                 return send(503, { success: false, error: 'WhatsApp could not issue a pairing code. Wait a few seconds and request a new one.' });
             }
-            // requestPairingCode() already returns the code issued by WhatsApp.
-            // Keep its full alphanumeric alphabet: some WhatsApp/Baileys builds
-            // return characters outside the narrower Crockford alphabet.
-            // Never manufacture a replacement code; only normalize separators.
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            if (!/^[A-Z0-9]{8}$/.test(clean)) {
-                const rawLength = String(rawCode || '').length;
-                const rawType = rawCode == null ? String(rawCode) : typeof rawCode;
-                console.error('[pair-api] WhatsApp returned an unusable pairing code for', number,
-                    `(type=${rawType}, rawLength=${rawLength}, normalizedLength=${clean.length})`);
+            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
+                console.error('[pair-api] WhatsApp returned an invalid pairing code format for', number);
                 await discardIncompletePairing(number);
-                return send(502, { success: false, error: 'WhatsApp did not return a usable 8-character pairing code. Wait a few seconds and request a fresh code.' });
+                return send(502, { success: false, error: 'WhatsApp did not return a valid 8-character code. Please request a new one.' });
             }
             const code = clean.slice(0, 4) + '-' + clean.slice(4);
             pairIssuedAt.set(number, Date.now());
