@@ -173,15 +173,23 @@ async function discardIncompletePairing(number) {
   pairIssuedAt.delete(n);
   return true;
 }
-async function waitForPairingQr(number, sock, timeoutMs = 8000) {
+// Phone-number pairing does NOT wait for a QR event. Baileys can only
+// emit/refresh a QR after the QR flow is requested; waiting for that event
+// before calling requestPairingCode creates a deadlock on some versions.
+// Wait for the underlying WhatsApp WebSocket transport to open instead.
+function isWhatsAppSocketOpen(sock) {
+  const ws = sock && sock.ws;
+  return !!(ws && (ws.isOpen === true || ws.readyState === 1 || ws.socket?.readyState === 1));
+}
+async function waitForPairingSocket(number, sock, timeoutMs = 18000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const entry = sessions.get(String(number));
     if (!entry || entry.sock !== sock) return false;
     if (entry.state === 'online' || sock.user?.id) return 'connected';
-    if (entry.qr) return true;
+    if (isWhatsAppSocketOpen(sock)) return true;
     if (entry.state === 'offline' || entry.state === 'close' || entry.state === 'closed') return false;
-    await delay(250);
+    await delay(150);
   }
   return false;
 }
@@ -558,7 +566,15 @@ const pairingApi = http.createServer(async (req, res) => {
         const entry = [...sessions.values()].find(x => x.deviceId === deviceId);
         if (!entry) return send(200, { success: true, connected: false, state: 'pairing' });
         const number = entry.botNumber || entry.number || '';
-        return send(200, { success: true, connected: entry.state === 'online' && /^\d{8,15}$/.test(String(number)), number, state: entry.state || 'pairing' });
+        const connected = entry.state === 'online' && /^\d{8,15}$/.test(String(number));
+        const qrAge = entry.qrUpdatedAt ? Date.now() - entry.qrUpdatedAt : Infinity;
+        const expired = !connected && (!entry.qr || qrAge > 30000);
+        let qrImage = null;
+        if (!connected && entry.qr && !expired) {
+            try { qrImage = await QRCode.toDataURL(entry.qr, { errorCorrectionLevel: 'M', margin: 2, width: 280 }); }
+            catch (error) { console.error('[qr-status] QR refresh failed:', error?.message || error); }
+        }
+        return send(200, { success: true, connected, number, state: entry.state || 'pairing', qrImage, expired });
     }
     if (isStatus) {
         let nums = (requestUrl.searchParams.get('numbers') || '').split(',').map(s => s.replace(/\D/g,'')).filter(Boolean);
@@ -745,13 +761,13 @@ const pairingApi = http.createServer(async (req, res) => {
             // Baileys emits a QR update when its WebSocket is ready for the
             // pairing-code handshake. Requesting a code before this event can
             // produce a code that WhatsApp refuses to link.
-            const ready = await waitForPairingQr(number, sock, 25000);
+            const ready = await waitForPairingSocket(number, sock, 18000);
             if (ready === 'connected' || isNumberAlreadyRegistered(number)) {
                 return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'This number has already completed WhatsApp linking.' });
             }
             if (!ready) {
                 await discardIncompletePairing(number);
-                return send(503, { success: false, error: 'WhatsApp did not become ready for pairing. Wait a few seconds and request a fresh code.' });
+                return send(503, { success: false, error: 'WhatsApp connection did not open in time. The server may be waking up; wait 10 seconds and request a fresh code.' });
             }
             let rawCode = '';
             try {
