@@ -686,21 +686,27 @@ const pairingApi = http.createServer(async (req, res) => {
                 return send(409, { success: false, code: 'ALREADY_CONNECTED', error: 'Already connected' });
             }
             await delay(2500);
+            // Never force a branded/static code here. WhatsApp derives the
+            // pairing key from the exact 8-character Crockford Base32 value;
+            // characters such as I/O/U (including the I in KINGMDV4) are not
+            // valid and can produce a code that is displayed but cannot link.
+            // Let Baileys/WhatsApp generate a fresh code for this phone/session.
             let rawCode = '';
-            let lastErr = null;
-            for (let attempt = 1; attempt <= 3; attempt++) {
-                try { rawCode = await sock.requestPairingCode(number, 'KINGMDV4'); if (rawCode) break; }
-                catch (e) { lastErr = e; console.log(`[pair] Attempt ${attempt} failed for ${number}:`, e?.message); await delay(2000); }
-            }
-            if (!rawCode) {
-                console.error('[pair-api] All attempts failed for', number, lastErr?.message);
-                return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 5 seconds.' });
+            try {
+                rawCode = await sock.requestPairingCode(number);
+            } catch (e) {
+                console.error('[pair-api] WhatsApp rejected pairing request for', number, e?.message || e);
+                return send(503, { success: false, error: 'WhatsApp could not create a pairing code for this number. Check the number, wait briefly, then request a fresh code.' });
             }
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            if (clean.length !== 8) return send(502, { success: false, error: 'WhatsApp did not return a valid code. Tap Generate again.' });
+            // WhatsApp pairing codes use Crockford Base32: no 0, I, O or U.
+            if (!/^[123456789ABCDEFGHJKLMNPQRSTVWXYZ]{8}$/.test(clean)) {
+                console.error('[pair-api] Baileys returned an invalid pairing-code format for', number);
+                return send(502, { success: false, error: 'WhatsApp returned an invalid pairing code. Please generate a new one.' });
+            }
             const code = clean.slice(0, 4) + '-' + clean.slice(4);
             recent.push(now); pairAttempts.set(ip, recent);
-            return send(200, { success: true, pairingCode: code, code: code, displayCode: code, kingCode: code, state: 'pairing' });
+            return send(200, { success: true, pairingCode: code, code: code, displayCode: code, state: 'pairing', expiresInMs: 180000 });
         } catch (error) { console.error('[pair-api] Pairing code request failed:', error?.message || error); return send(503, { success: false, error: 'WhatsApp is still preparing your session. Tap Generate again in 6 seconds.' }); } finally { if (sock) sock.__pairCodePending = false; }
     }
 })
