@@ -295,26 +295,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
         }
         if (isOwnerCommand) { if (!message.key.fromMe && !senderIsOwnerOrSudo) { await sock.sendMessage(chatId, { text: '❌ This command is only available for the owner or sudo!' }, { quoted: message }); return; } }
         let commandExecuted = false;
-        // View-once retrieval is a Premium feature. The app server is authoritative
-        // and includes both paid Premium and an active first-use trial.
-        if (['.vv', '.vv2', '.viewonce', '.video', '.movie', '.tiktok', '.apk'].some(cmd => userMessage === cmd || userMessage.startsWith(cmd + ' '))) {
-            const botNumber = String(sock?.user?.id || '').split('@')[0].split(':')[0].replace(/\D/g, '');
-            let allowed = false;
-            try {
-                const bridge = require('./bridge.config');
-                const panelUrl = String(process.env.KING_MD_PANEL_URL || process.env.PANEL_URL || settings.panelUrl || bridge.PAIR_SITE_ORIGIN || 'https://king-md-v4-254.vercel.app').replace(/\/+$/, '');
-                const response = await fetch(panelUrl + '/api/bot/premium-status?number=' + encodeURIComponent(botNumber), {
-                    headers: { 'x-pair-bridge-key': bridge.PAIR_BRIDGE_KEY || process.env.PAIR_BRIDGE_KEY || '' },
-                    signal: AbortSignal.timeout(10000)
-                });
-                const status = await response.json();
-                allowed = response.ok && status.success === true && status.premium === true;
-            } catch (error) { console.error('[premium command gate]', error?.message || error); }
-            if (!allowed) {
-                await sock.sendMessage(chatId, { text: '⭐ This command is only for Premium users. Claim your 3-day trial or buy Premium in the KING MD app: Weekly KSh 150 / Monthly KSh 500 / Yearly KSh 3,500.' }, { quoted: message });
-                return;
-            }
-        }
         switch (true) {
             case userMessage === 'password' || userMessage === '.password': { await passwordCommand(sock, chatId, message); commandExecuted = true; break; }
             case userMessage === '.premium': { await premiumCommand(sock, chatId, message, senderId); commandExecuted = true; break; }
@@ -388,8 +368,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage.startsWith('.tourl') || userMessage.startsWith('.url'): await urlCommand(sock, chatId, message); break;
             case userMessage.startsWith('.emojimix') || userMessage.startsWith('.emix'): await emojimixCommand(sock, chatId, message); break;
             case userMessage.startsWith('.tg') || userMessage.startsWith('.stickertelegram') || userMessage.startsWith('.tgsticker') || userMessage.startsWith('.telesticker'): await stickerTelegramCommand(sock, chatId, message); break;
-            case userMessage === '.vv' || userMessage.startsWith('.vv '): await viewOnceCommand(sock, chatId, message, senderId); commandExecuted = true; break;
-            case userMessage === '.vv2' || userMessage.startsWith('.vv2 '): await vv2Command(sock, chatId, message, senderId); commandExecuted = true; break;
+            case userMessage === '.vv': await viewOnceCommand(sock, chatId, message); break;
+            case userMessage === '.vv2': await vv2Command(sock, chatId, message, senderId); break;
             case userMessage === '.clearsession' || userMessage === '.clearsesi': await clearSessionCommand(sock, chatId, message); break;
             case userMessage.startsWith('.autostatus'): const autoStatusArgs = userMessage.split(' ').slice(1); await autoStatusCommand(sock, chatId, message, autoStatusArgs); break;
             case userMessage.startsWith('.savestatus') || userMessage.startsWith('.savesm') || userMessage.startsWith('.savest'): await savestatusCommand(sock, chatId, message, senderId); break;
