@@ -720,7 +720,8 @@ const pairingApi = http.createServer(async (req, res) => {
     if (isManage) return send(200, { success: true, message: 'Manage login is handled on website.' });
     if (isPairPost || isPairGet) {
         let number = '';
-        if (isPairPost) { const body = await readBody(); number = String(body.phoneNumber || body.number || '').replace(/\D/g, ''); } else { number = (requestUrl.searchParams.get('number') || requestUrl.searchParams.get('phoneNumber') || '').replace(/\D/g, ''); }
+        let requestId = '';
+        if (isPairPost) { const body = await readBody(); number = String(body.phoneNumber || body.number || '').replace(/\D/g, ''); requestId = String(body.requestId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80); } else { number = (requestUrl.searchParams.get('number') || requestUrl.searchParams.get('phoneNumber') || '').replace(/\D/g, ''); }
         // FIXED - number cleaning
         number = String(number || '').replace(/^\+/, '');
         if (number.startsWith('0')) number = '254' + number.slice(1);
@@ -794,7 +795,7 @@ const pairingApi = http.createServer(async (req, res) => {
             }
             // FIXED - main fix: accept ALL WhatsApp codes
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            console.log('[pair-api] WhatsApp raw code for', number, '=>', rawCode, 'clean =>', clean);
+            console.log('[pair-api] WhatsApp issued code for', number, 'requestId=' + (requestId || 'legacy'), '=>', clean);
             if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
                 console.error('[pair-api] WhatsApp returned an unusable pairing code for', number,
                     `(raw=${rawCode}, clean=${clean})`);
@@ -804,7 +805,7 @@ const pairingApi = http.createServer(async (req, res) => {
             const code = clean.slice(0, 4) + '-' + clean.slice(4);
             pairIssuedAt.set(number, Date.now());
             recent.push(now); pairAttempts.set(ip, recent);
-            return send(200, { success: true, pairingCode: code, code, displayCode: code, state: 'pairing', expiresInMs: 60000 });
+            return send(200, { success: true, pairingCode: code, code, displayCode: code, requestId: requestId || null, state: 'pairing', expiresInMs: 60000 });
         } catch (error) {
             console.error('[pair-api] Pairing code request failed for', number, error?.message || error);
             await discardIncompletePairing(number);
