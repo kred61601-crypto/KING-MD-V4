@@ -795,7 +795,7 @@ const pairingApi = http.createServer(async (req, res) => {
             // FIXED - main fix: accept ALL WhatsApp codes
             const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
             console.log('[pair-api] WhatsApp raw code for', number, '=>', rawCode, 'clean =>', clean);
-            if (!/^[A-Z0-9]{8}$/.test(clean)) {
+            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean)) {
                 console.error('[pair-api] WhatsApp returned an unusable pairing code for', number,
                     `(raw=${rawCode}, clean=${clean})`);
                 await discardIncompletePairing(number);
